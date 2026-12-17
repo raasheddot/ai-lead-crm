@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Lead CRM</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:12px 16px; background:var(--card); border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0 12px 0 0; }
+  input, select, textarea, button { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:6px; }
+  button { background:var(--card); cursor:pointer; }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  #board { display:grid; grid-template-columns:repeat(6, minmax(200px, 1fr)); gap:12px; padding:16px; overflow-x:auto; }
+  .col { background:#eef0f4; border-radius:8px; padding:8px; min-height:200px; }
+  .col h2 { font-size:13px; text-transform:uppercase; color:var(--muted); margin:4px 4px 8px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:8px; margin-bottom:8px; cursor:grab; }
+  .card b { display:block; }
+  .card small { color:var(--muted); display:block; }
+  .score { float:right; font-size:12px; padding:1px 6px; border-radius:10px; background:#e0e7ff; }
+  dialog { border:none; border-radius:10px; width:min(520px, 95vw); }
+  dialog form { display:grid; gap:8px; }
+  .row { display:flex; gap:8px; } .row > * { flex:1; }
+  #aiOut { white-space:pre-wrap; background:var(--bg); padding:8px; border-radius:6px; min-height:40px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AI Lead CRM</h1>
+  <button class="primary" id="addBtn">+ New lead</button>
+  <input id="search" placeholder="Search leads…">
+  <button id="exportBtn">Export CSV</button>
+  <label><button type="button" id="importBtn">Import CSV</button><input type="file" id="importFile" accept=".csv" hidden></label>
+  <button id="settingsBtn">AI settings</button>
+</header>
+
+<main id="board"></main>
+
+<dialog id="leadDlg">
+  <form method="dialog" id="leadForm">
+    <h3 id="dlgTitle">Lead</h3>
+    <div class="row"><input name="name" placeholder="Name" required><input name="phone" placeholder="Phone / WhatsApp"></div>
+    <div class="row"><input name="email" placeholder="Email"><input name="country" placeholder="Country"></div>
+    <div class="row"><input name="source" placeholder="Source (e.g. Meta ad)"><input name="budget" placeholder="Budget"></div>
+    <select name="stage"></select>
+    <textarea name="notes" rows="3" placeholder="Notes"></textarea>
+    <div class="row">
+      <button type="button" id="scoreBtn">AI: score lead</button>
+      <button type="button" id="draftBtn">AI: draft follow-up</button>
+    </div>
+    <div id="aiOut"></div>
+    <div class="row">
+      <button type="button" id="deleteBtn">Delete</button>
+      <button value="cancel" formnovalidate>Cancel</button>
+      <button class="primary" value="save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="settingsDlg">
+  <form method="dialog">
+    <h3>AI settings</h3>
+    <p><small>Your key is stored only in this browser (localStorage) and sent only to the API URL below.</small></p>
+    <input id="apiKey" type="password" placeholder="OpenAI-compatible API key">
+    <input id="apiUrl" placeholder="API URL">
+    <input id="model" placeholder="Model">
+    <div class="row"><button value="cancel">Close</button><button class="primary" id="saveSettings" value="ok">Save</button></div>
+  </form>
+</dialog>
+
+<script>
+const STAGES = ["New", "Contacted", "Qualified", "Viewing", "Won", "Lost"];
+const store = {
+  get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+let leads = store.get("crm.leads", []);
+let editing = null;
+const $ = s => document.querySelector(s);
+const save = () => { store.set("crm.leads", leads); render(); };
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;" }[c]));
+
+const form = $("#leadForm");
+form.stage.innerHTML = STAGES.map(s => `<option>${s}</option>`).join("");
+
+function render() {
+  const q = $("#search").value.toLowerCase();
+  $("#board").innerHTML = STAGES.map(stage => {
+    const cards = leads
+      .filter(l => l.stage === stage && JSON.stringify(l).toLowerCase().includes(q))
+      .map(l => `<div class="card" draggable="true" data-id="${l.id}">
+          ${l.score ? `<span class="score">${esc(l.score)}/10</span>` : ""}
+          <b>${esc(l.name)}</b><small>${esc(l.phone)} ${esc(l.country)}</small><small>${esc(l.budget)}</small>
+        </div>`).join("");
+    return `<section class="col" data-stage="${stage}"><h2>${stage} (${leads.filter(l => l.stage === stage).length})</h2>${cards}</section>`;
+  }).join("");
+}
+
+function openLead(lead) {
+  editing = lead;
+  $("#dlgTitle").textContent = lead ? "Edit lead" : "New lead";
+  form.reset();
+  $("#aiOut").textContent = "";
+  for (const el of form.elements) if (el.name) el.value = lead?.[el.name] ?? (el.name === "stage" ? "New" : "");
+  $("#deleteBtn").hidden = !lead;
+  $("#leadDlg").showModal();
+}
+
+function formData() {
+  const d = {};
+  for (const el of form.elements) if (el.name) d[el.name] = el.value.trim();
+  return d;
+}
+
+$("#leadDlg").addEventListener("close", () => {
+  if ($("#leadDlg").returnValue !== "save") return;
+  const d = formData();
+  if (editing) Object.assign(editing, d);
+  else leads.push({ id: uid(), created: new Date().toISOString(), ...d });
+  save();
+});
+
+$("#deleteBtn").onclick = () => {
+  if (!editing) return;
+  leads = leads.filter(l => l !== editing);
+  $("#leadDlg").close("cancel");
+  save();
+};
+
+$("#addBtn").onclick = () => openLead(null);
+$("#search").oninput = render;
+$("#board").addEventListener("click", e => {
+  const c = e.target.closest(".card");
+  if (c) openLead(leads.find(l => l.id === c.dataset.id));
+});
+$("#board").addEventListener("dragstart", e => e.dataTransfer.setData("id", e.target.dataset.id));
+$("#board").addEventListener("dragover", e => e.preventDefault());
+$("#board").addEventListener("drop", e => {
+  const col = e.target.closest(".col");
+  const lead = leads.find(l => l.id === e.dataTransfer.getData("id"));
+  if (col && lead) { lead.stage = col.dataset.stage; save(); }
+});
+
+// CSV
+const FIELDS = ["name", "phone", "email", "country", "source", "budget", "stage", "notes", "score"];
+const csvCell = v => `"${String(v ?? "").replace(/"/g, '""')}"`;
+$("#exportBtn").onclick = () => {
+  const csv = [FIELDS.join(","), ...leads.map(l => FIELDS.map(f => csvCell(l[f])).join(","))].join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.download = "leads.csv";
+  a.click();
+};
+function parseCSV(text) {
+  const rows = []; let row = [], cell = "", quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (quoted) {
+      if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; }
+      else if (ch === '"') quoted = false;
+      else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === ",") { row.push(cell); cell = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell); rows.push(row); row = []; cell = "";
+    } else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter(r => r.some(c => c.trim()));
+}
+$("#importBtn").onclick = () => $("#importFile").click();
+$("#importFile").onchange = async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const [head, ...rows] = parseCSV(await file.text());
+  const keys = head.map(h => h.trim().toLowerCase());
+  for (const r of rows) {
+    const l = { id: uid(), created: new Date().toISOString(), stage: "New" };
+    keys.forEach((k, i) => { if (FIELDS.includes(k) && r[i]) l[k] = r[i]; });
+    if (!STAGES.includes(l.stage)) l.stage = "New";
+    if (l.name) leads.push(l);
+  }
+  e.target.value = "";
+  save();
+};
+
+// AI
+const settings = () => store.get("crm.ai", { url: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini", key: "" });
+$("#settingsBtn").onclick = () => {
+  const s = settings();
+  $("#apiKey").value = s.key; $("#apiUrl").value = s.url; $("#model").value = s.model;
+  $("#settingsDlg").showModal();
+};
+$("#saveSettings").onclick = () => store.set("crm.ai", { key: $("#apiKey").value.trim(), url: $("#apiUrl").value.trim(), model: $("#model").value.trim() });
+
+async function ask(prompt) {
+  const s = settings();
+  if (!s.key) throw new Error("Add your API key in AI settings first.");
+  const res = await fetch(s.url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Authorization": `Bearer ${s.key}` },
+    body: JSON.stringify({ model: s.model, messages: [{ role: "user", content: prompt }] })
+  });
+  if (!res.ok) throw new Error(`API error ${res.status}`);
+  const data = await res.json();
+  return data.choices?.[0]?.message?.content?.trim() ?? "";
+}
+
+async function runAI(kind) {
+  const d = formData();
+  const out = $("#aiOut");
+  out.textContent = "Thinking…";
+  const lead = JSON.stringify({ ...d, notes: d.notes.slice(0, 2000) });
+  try {
+    if (kind === "score") {
+      const text = await ask(`You are a sales assistant. Rate this lead's buying intent from 1 to 10 and give one short reason. Reply exactly as "N - reason".\nLead: ${lead}`);
+      out.textContent = text;
+      const n = parseInt(text, 10);
+      if (editing && n >= 1 && n <= 10) { editing.score = n; save(); }
+    } else {
+      out.textContent = await ask(`Write a short, friendly WhatsApp follow-up message to this lead, in the language that fits their country. Under 60 words, no emojis overload.\nLead: ${lead}`);
+    }
+  } catch (err) {
+    out.textContent = err.message;
+  }
+}
+$("#scoreBtn").onclick = () => runAI("score");
+$("#draftBtn").onclick = () => runAI("draft");
+
+render();
+</script>
+</body>
+</html>
